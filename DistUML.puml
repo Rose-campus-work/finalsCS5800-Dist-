@@ -1,0 +1,126 @@
+@startuml
+title Library (Refactored Distributed System) - Class Diagram
+skinparam classAttributeIconSize 0
+skinparam linetype ortho
+
+package "Entry Point & Ingestion" {
+    class RefactoredBookPulse {
+        + {static} main(args: String[]): void
+    }
+
+    class RefactoredCatalogFacade <<Facade>> {
+        - lookupService: BookLookupService
+        - formatStrategy: FormatStrategy
+        - publisher: BookEventPublisher
+        - topic: String
+        + RefactoredCatalogFacade(lookupService, formatStrategy, publisher, topic)
+        + addBookToReadingList(query: String, priority: boolean): String
+    }
+}
+
+package "Domain & External API" {
+    class Book {
+        - title: String
+        - author: String
+        - publishYear: int
+        - priority: boolean
+        - Book(builder: Builder)
+    }
+
+    class "Book.Builder" as BookBuilder <<Builder>> {
+        - title: String
+        - author: String
+        - publishYear: int
+        - priority: boolean
+        + title(title: String): Builder
+        + author(author: String): Builder
+        + publishYear(year: int): Builder
+        + priority(priority: boolean): Builder
+        + build(): Book
+    }
+
+    interface BookLookupService {
+        + fetchByTitle(query: String, priority: boolean): Book
+    }
+
+    class OpenLibraryAdapter <<Adapter>> {
+        - httpClient: HttpClient
+        + fetchByTitle(query: String, priority: boolean): Book
+    }
+
+    interface FormatStrategy <<Strategy>> {
+        + format(book: Book): String
+    }
+
+    class PlainFormat {
+        + format(book: Book): String
+    }
+}
+
+package "Messaging & Kafka" {
+    class MessageBusFactory <<Factory>> {
+        + {static} createProducer(bootstrapServers: String): KafkaProducer<String, String>
+        + {static} createConsumer(bootstrapServers: String, groupId: String): KafkaConsumer<String, String>
+    }
+
+    interface BookEventPublisher {
+        + publish(topic: String, key: String, payload: String): void
+    }
+
+    class KafkaBookPublisher {
+        - producer: KafkaProducer<String, String>
+        + KafkaBookPublisher(producer: KafkaProducer<String, String>)
+        + publish(topic: String, key: String, payload: String): void
+    }
+}
+
+package "Consumer & Notifications" {
+    class ReadingListConsumerService {
+        - consumer: KafkaConsumer<String, String>
+        - topic: String
+        - listeners: List<BookEventListener>
+        + ReadingListConsumerService(consumer, topic)
+        + addListener(listener: BookEventListener): void
+        + run(): void
+    }
+
+    interface BookEventListener <<Observer>> {
+        + onBookReceived(payload: String): void
+    }
+
+    interface Notifier {
+        + send(message: String): void
+    }
+
+    class ConsoleNotifier {
+        + send(message: String): void
+    }
+
+    class UrgentBookDecorator <<Decorator>> {
+        - wrapped: Notifier
+        + UrgentBookDecorator(wrapped: Notifier)
+        + send(message: String): void
+    }
+}
+
+' Relationships
+BookBuilder ..> Book : builds
+BookLookupService <|.. OpenLibraryAdapter
+OpenLibraryAdapter ..> BookBuilder : uses
+FormatStrategy <|.. PlainFormat
+BookEventPublisher <|.. KafkaBookPublisher
+
+RefactoredCatalogFacade --> BookLookupService
+RefactoredCatalogFacade --> FormatStrategy
+RefactoredCatalogFacade --> BookEventPublisher
+
+ReadingListConsumerService o-- BookEventListener : notifies
+Notifier <|.. ConsoleNotifier
+Notifier <|.. UrgentBookDecorator
+UrgentBookDecorator o-- Notifier : wraps
+BookEventListener ..> Notifier : triggers
+
+RefactoredBookPulse ..> RefactoredCatalogFacade : assembles
+RefactoredBookPulse ..> ReadingListConsumerService : starts
+RefactoredBookPulse ..> MessageBusFactory : uses
+@enduml
