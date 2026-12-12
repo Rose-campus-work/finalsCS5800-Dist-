@@ -4,7 +4,7 @@ skinparam classAttributeIconSize 0
 skinparam linetype ortho
 
 package "Entry Point & Ingestion" {
-    class RefactoredBookPulse {
+    class Distributed {
         + {static} main(args: String[]): void
     }
 
@@ -120,7 +120,7 @@ Notifier <|.. UrgentBookDecorator
 UrgentBookDecorator o-- Notifier : wraps
 BookEventListener ..> Notifier : triggers
 
-RefactoredBookPulse ..> RefactoredCatalogFacade : assembles
-RefactoredBookPulse ..> ReadingListConsumerService : starts
-RefactoredBookPulse ..> MessageBusFactory : uses
+Distributed ..> RefactoredCatalogFacade : assembles
+Distributed ..> ReadingListConsumerService : starts
+Distributed ..> MessageBusFactory : uses
 @enduml
