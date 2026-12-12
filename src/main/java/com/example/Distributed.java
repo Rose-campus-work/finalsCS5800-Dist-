@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Properties;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
 public class Distributed 
 {
 
@@ -202,6 +203,7 @@ public class Distributed
         String format(Book book);
     }
 
+    // Formats book details in a simple plain text format
     static class PlainFormat implements FormatStrategy 
     {
         @Override
@@ -217,7 +219,7 @@ public class Distributed
         void send(String message);
     }
 
-    static class ConsoleNotifier implements Notifier 
+    static class ConsoleNotifier implements Notifier // Non-Priority books are sent to the console
     {
         @Override
         public void send(String message) 
@@ -226,7 +228,7 @@ public class Distributed
         }
     }
 
-    static class UrgentBookDecorator implements Notifier 
+    static class UrgentBookDecorator implements Notifier // Priority books are decorated with an urgent prefix
     {
         private final Notifier wrapped;
 
@@ -243,32 +245,9 @@ public class Distributed
     }
 
     // 6. OBSERVER PATTERN
-    static interface BookEventListener 
+    static interface BookEventListener // Incoming Kafka records are dispatched to listeners (observers)
     {
         void onBookReceived(String payload);
-    }
-
-    // 7. FACADE PATTERN
-    static class CatalogFacade 
-    {
-        private final BookLookupService lookupService = new OpenLibraryAdapter();
-        private final FormatStrategy formatStrategy = new PlainFormat();
-        private final KafkaProducer<String, String> producer;
-        private final String topic = "book-reading-list";
-
-        public CatalogFacade(String brokers) 
-        {
-            this.producer = MessageBusFactory.createProducer(brokers);
-        }
-
-        public String addBookToReadingList(String query, boolean priority) throws Exception 
-        {
-            Book book = lookupService.fetchByTitle(query, priority);
-            String formatted = formatStrategy.format(book);
-            String payload = (book.isPriority() ? "PRIORITY|" : "STANDARD|") + formatted;
-            producer.send(new ProducerRecord<>(topic, book.getTitle(), payload));
-            return formatted;
-        }
     }
 
     // MESSAGING ABSTRACTION
@@ -293,8 +272,8 @@ public class Distributed
         }
     }
 
-    // 2. REFACTORED FACADE (Constructor Dependency Injection)
-    static class RefactoredCatalogFacade 
+    // 7. REFACTORED FACADE (Constructor Dependency Injection)
+    static class RefactoredCatalogFacade // Provides a simplified interface for adding books to the reading list, while hiding the complexity of lookup, formatting, and publishing
     {
         private final BookLookupService lookupService;
         private final FormatStrategy formatStrategy;
@@ -319,8 +298,8 @@ public class Distributed
         }
     }
 
-    // 3. DEDICATED CONSUMER WORKER
-    static class ReadingListConsumerService implements Runnable 
+    // DEDICATED CONSUMER WORKER
+    static class ReadingListConsumerService implements Runnable // Continuously polls Kafka for new book events and notifies listeners
     {
         private final KafkaConsumer<String, String> consumer;
         private final String topic;
