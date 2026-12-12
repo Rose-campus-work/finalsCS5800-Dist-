@@ -14,7 +14,6 @@ import org.apache.kafka.common.serialization.StringSerializer;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
-import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -33,11 +32,21 @@ public class Distributed
     public static void main(String[] args) throws Exception 
     {
         String brokers = "localhost:9092";
-        CatalogFacade facade = new CatalogFacade(brokers);
+        String topic = "book-reading-list";
 
-        // Inline Kafka consumer loop mixed into main()
-        List<BookEventListener> listeners = new ArrayList<>();
-        listeners.add(payload -> 
+        // Assemble dependencies in one place
+        BookLookupService lookupService = new OpenLibraryAdapter();
+        FormatStrategy formatStrategy = new PlainFormat();
+        BookEventPublisher publisher = new KafkaBookPublisher(MessageBusFactory.createProducer(brokers));
+
+        RefactoredCatalogFacade catalogFacade =
+                new RefactoredCatalogFacade(lookupService, formatStrategy, publisher, topic);
+
+        // Start Consumer Service
+        KafkaConsumer<String, String> consumer = MessageBusFactory.createConsumer(brokers, "bookpulse-group");
+        ReadingListConsumerService consumerService = new ReadingListConsumerService(consumer, topic);
+
+        consumerService.addListener(payload -> 
         {
             Notifier notifier = new ConsoleNotifier();
             if (payload.startsWith("PRIORITY|")) 
@@ -47,26 +56,11 @@ public class Distributed
             notifier.send(payload.substring(payload.indexOf('|') + 1));
         });
 
-        Thread consumerThread = new Thread(() -> 
-        {
-            try (KafkaConsumer<String, String> consumer = MessageBusFactory.createConsumer(brokers, "bookpulse-group")) {
-                consumer.subscribe(Collections.singletonList("book-reading-list"));
-                while (!Thread.currentThread().isInterrupted()) 
-                {
-                    ConsumerRecords<String, String> records = consumer.poll(Duration.ofMillis(500));
-                    for (ConsumerRecord<String, String> record : records) 
-                    {
-                        for (BookEventListener listener : listeners) 
-                        {
-                            listener.onBookReceived(record.value());
-                        }
-                    }
-                }
-            }
-        });
+        Thread consumerThread = new Thread(consumerService);
         consumerThread.setDaemon(true);
         consumerThread.start();
 
+        // Start REST API
         HttpServer server = HttpServer.create(new InetSocketAddress(8080), 0);
         server.createContext("/books", exchange -> 
         {
@@ -74,13 +68,13 @@ public class Distributed
             {
                 String query = exchange.getRequestURI().getQuery();
                 String title = (query != null && query.contains("title="))
-                        ? URLDecoder.decode(query.split("title=")[1].split("&")[0], StandardCharsets.UTF_8)
+                        ? query.split("title=")[1].split("&")[0]
                         : "Clean Code";
                 boolean priority = query != null && query.contains("priority=true");
 
                 try 
                 {
-                    String result = facade.addBookToReadingList(title, priority);
+                    String result = catalogFacade.addBookToReadingList(title, priority);
                     byte[] resp = ("Queued: " + result + "\n").getBytes(StandardCharsets.UTF_8);
                     exchange.sendResponseHeaders(202, resp.length);
                     try (OutputStream os = exchange.getResponseBody()) 
@@ -98,9 +92,11 @@ public class Distributed
                 exchange.sendResponseHeaders(405, -1);
             }
         });
+
         server.start();
-        System.out.println("InitialBookPulse running on port 8080...");
+        System.out.println("RefactoredBookPulse running on http://localhost:8080/books?title=Dune&priority=true");
     }
+
     // 1. BUILDER PATTERN
     static class Book 
     {
@@ -272,6 +268,90 @@ public class Distributed
             String payload = (book.isPriority() ? "PRIORITY|" : "STANDARD|") + formatted;
             producer.send(new ProducerRecord<>(topic, book.getTitle(), payload));
             return formatted;
+        }
+    }
+
+    // MESSAGING ABSTRACTION
+    interface BookEventPublisher 
+    {
+        void publish(String topic, String key, String payload);
+    }
+
+    static class KafkaBookPublisher implements BookEventPublisher 
+    {
+        private final KafkaProducer<String, String> producer;
+
+        public KafkaBookPublisher(KafkaProducer<String, String> producer) 
+        {
+            this.producer = producer;
+        }
+
+        @Override
+        public void publish(String topic, String key, String payload) 
+        {
+            producer.send(new ProducerRecord<>(topic, key, payload));
+        }
+    }
+
+    // 2. REFACTORED FACADE (Constructor Dependency Injection)
+    static class RefactoredCatalogFacade 
+    {
+        private final BookLookupService lookupService;
+        private final FormatStrategy formatStrategy;
+        private final BookEventPublisher publisher;
+        private final String topic;
+
+        public RefactoredCatalogFacade(BookLookupService lookupService, FormatStrategy formatStrategy, BookEventPublisher publisher, String topic) 
+        {
+            this.lookupService = lookupService;
+            this.formatStrategy = formatStrategy;
+            this.publisher = publisher;
+            this.topic = topic;
+        }
+
+        public String addBookToReadingList(String query, boolean priority) throws Exception 
+        {
+            Book book = lookupService.fetchByTitle(query, priority);
+            String formatted = formatStrategy.format(book);
+            String eventPayload = (book.isPriority() ? "PRIORITY|" : "STANDARD|") + formatted;
+            publisher.publish(topic, book.getTitle(), eventPayload);
+            return formatted;
+        }
+    }
+
+    // 3. DEDICATED CONSUMER WORKER
+    static class ReadingListConsumerService implements Runnable 
+    {
+        private final KafkaConsumer<String, String> consumer;
+        private final String topic;
+        private final List<BookEventListener> listeners = new ArrayList<>();
+
+        public ReadingListConsumerService(KafkaConsumer<String, String> consumer, String topic) 
+        {
+            this.consumer = consumer;
+            this.topic = topic;
+        }
+
+        public void addListener(BookEventListener listener) 
+        {
+            listeners.add(listener);
+        }
+
+        @Override
+        public void run() 
+        {
+            consumer.subscribe(Collections.singletonList(topic));
+            while (!Thread.currentThread().isInterrupted()) 
+            {
+                ConsumerRecords<String, String> records = consumer.poll(Duration.ofMillis(500));
+                for (ConsumerRecord<String, String> record : records) 
+                {
+                    for (BookEventListener listener : listeners) 
+                    {
+                        listener.onBookReceived(record.value());
+                    }
+                }
+            }
         }
     }
 
